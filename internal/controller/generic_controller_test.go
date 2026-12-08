@@ -575,94 +575,115 @@ func TestReconcilersRetryCredentialErrorsWithoutStatusChurn(t *testing.T) {
 }
 
 func TestReconcilersTimeOutHungCredentialGeneration(t *testing.T) {
-	const credentialTimeout = 50 * time.Millisecond
 	// hang simulates a request to Azure that never receives a response
 	hang := func(ctx context.Context) (azcore.AccessToken, error) {
 		<-ctx.Done()
 		return azcore.AccessToken{}, ctx.Err()
 	}
 
-	for _, apiVersion := range []string{"v1beta1", "v1beta2"} {
-		t.Run(apiVersion, func(t *testing.T) {
-			s := runtime.NewScheme()
-			for _, addToScheme := range []func(*runtime.Scheme) error{corev1.AddToScheme, msiacrpullv1beta1.AddToScheme, msiacrpullv1beta2.AddToScheme} {
-				if err := addToScheme(s); err != nil {
+	for _, testCase := range []struct {
+		name              string
+		credentialTimeout time.Duration
+		reconcileTimeout  time.Duration
+		expected          string
+	}{
+		{
+			name:              "credential timeout",
+			credentialTimeout: 50 * time.Millisecond,
+			reconcileTimeout:  time.Minute,
+			expected:          "credential generation timed out after 50ms",
+		},
+		{
+			name:              "reconcile deadline",
+			credentialTimeout: time.Minute,
+			reconcileTimeout:  statusUpdateReserve + time.Second,
+			expected:          "credential generation timed out after 1s",
+		},
+	} {
+		for _, apiVersion := range []string{"v1beta1", "v1beta2"} {
+			t.Run(testCase.name+"/"+apiVersion, func(t *testing.T) {
+				s := runtime.NewScheme()
+				for _, addToScheme := range []func(*runtime.Scheme) error{corev1.AddToScheme, msiacrpullv1beta1.AddToScheme, msiacrpullv1beta2.AddToScheme} {
+					if err := addToScheme(s); err != nil {
+						t.Fatal(err)
+					}
+				}
+				meta := metav1.ObjectMeta{Namespace: "ns", Name: "binding", Finalizers: []string{msiAcrPullFinalizerName}}
+				var binding crclient.Object = &msiacrpullv1beta2.AcrPullBinding{
+					ObjectMeta: meta,
+					Spec: msiacrpullv1beta2.AcrPullBindingSpec{
+						ServiceAccountName: "delegate",
+						ACR:                msiacrpullv1beta2.AcrConfiguration{Server: "registry.azurecr.io"},
+						Auth: msiacrpullv1beta2.AuthenticationMethod{
+							ManagedIdentity: &msiacrpullv1beta2.ManagedIdentityAuth{ClientID: "identity"},
+						},
+					},
+				}
+				if apiVersion == "v1beta1" {
+					binding = &msiacrpullv1beta1.AcrPullBinding{
+						ObjectMeta: meta,
+						Spec:       msiacrpullv1beta1.AcrPullBindingSpec{AcrServer: "registry.azurecr.io", ServiceAccountName: "delegate"},
+					}
+				}
+				sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "delegate"}}
+				fakeClient := fake.NewClientBuilder().WithScheme(s).
+					WithObjects(binding, sa).WithStatusSubresource(binding).
+					WithIndex(&corev1.Secret{}, pullBindingField, indexPullSecretByPullBinding).
+					WithIndex(&corev1.ServiceAccount{}, imagePullSecretsField, func(crclient.Object) []string { return nil }).
+					Build()
+				client := &recordingClient{
+					Client:       fakeClient,
+					statusWriter: &recordingStatusWriter{SubResourceWriter: fakeClient.Status()},
+				}
+				coreOpts := CoreOpts{Client: client, Scheme: s, Logger: logr.Discard(), CredentialTimeout: testCase.credentialTimeout}
+
+				var reconciler reconcile.Reconciler
+				if apiVersion == "v1beta1" {
+					auth := mock_authorizer.NewMockInterface(gomock.NewController(t))
+					auth.EXPECT().AcquireACRAccessToken(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+						DoAndReturn(func(ctx context.Context, _, _, _, _ string) (azcore.AccessToken, error) {
+							return hang(ctx)
+						})
+					reconciler = NewV1beta1Reconciler(&V1beta1ReconcilerOpts{CoreOpts: coreOpts, Auth: auth})
+				} else {
+					reconciler = NewV1beta2Reconciler(&V1beta2ReconcilerOpts{
+						CoreOpts: coreOpts,
+						fetchArmToken: func(ctx context.Context, _ msiacrpullv1beta2.AcrPullBindingSpec, _, _, _ string) (azcore.AccessToken, error) {
+							return hang(ctx)
+						},
+					})
+				}
+
+				// mirrors the deadline controller-runtime sets for each reconciliation
+				ctx, cancel := context.WithTimeout(t.Context(), testCase.reconcileTimeout)
+				defer cancel()
+				_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: crclient.ObjectKeyFromObject(binding)})
+				if err == nil || !strings.Contains(err.Error(), testCase.expected) {
+					t.Fatalf("expected reconcile error containing %q, got %v", testCase.expected, err)
+				}
+				if ctx.Err() != nil {
+					t.Fatal("credential generation left no time in the reconciliation to record the timeout")
+				}
+				if client.statusWriter.updates != 1 {
+					t.Fatalf("status updates = %d, want 1", client.statusWriter.updates)
+				}
+
+				stored := binding.DeepCopyObject().(crclient.Object)
+				if err := fakeClient.Get(ctx, crclient.ObjectKeyFromObject(binding), stored); err != nil {
 					t.Fatal(err)
 				}
-			}
-			meta := metav1.ObjectMeta{Namespace: "ns", Name: "binding", Finalizers: []string{msiAcrPullFinalizerName}}
-			var binding crclient.Object = &msiacrpullv1beta2.AcrPullBinding{
-				ObjectMeta: meta,
-				Spec: msiacrpullv1beta2.AcrPullBindingSpec{
-					ServiceAccountName: "delegate",
-					ACR:                msiacrpullv1beta2.AcrConfiguration{Server: "registry.azurecr.io"},
-					Auth: msiacrpullv1beta2.AuthenticationMethod{
-						ManagedIdentity: &msiacrpullv1beta2.ManagedIdentityAuth{ClientID: "identity"},
-					},
-				},
-			}
-			if apiVersion == "v1beta1" {
-				binding = &msiacrpullv1beta1.AcrPullBinding{
-					ObjectMeta: meta,
-					Spec:       msiacrpullv1beta1.AcrPullBindingSpec{AcrServer: "registry.azurecr.io", ServiceAccountName: "delegate"},
+				var status string
+				switch b := stored.(type) {
+				case *msiacrpullv1beta1.AcrPullBinding:
+					status = b.Status.Error
+				case *msiacrpullv1beta2.AcrPullBinding:
+					status = b.Status.Error
 				}
-			}
-			sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "delegate"}}
-			fakeClient := fake.NewClientBuilder().WithScheme(s).
-				WithObjects(binding, sa).WithStatusSubresource(binding).
-				WithIndex(&corev1.Secret{}, pullBindingField, indexPullSecretByPullBinding).
-				WithIndex(&corev1.ServiceAccount{}, imagePullSecretsField, func(crclient.Object) []string { return nil }).
-				Build()
-			client := &recordingClient{
-				Client:       fakeClient,
-				statusWriter: &recordingStatusWriter{SubResourceWriter: fakeClient.Status()},
-			}
-			coreOpts := CoreOpts{Client: client, Scheme: s, Logger: logr.Discard(), CredentialTimeout: credentialTimeout}
-
-			var reconciler reconcile.Reconciler
-			if apiVersion == "v1beta1" {
-				auth := mock_authorizer.NewMockInterface(gomock.NewController(t))
-				auth.EXPECT().AcquireACRAccessToken(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-					DoAndReturn(func(ctx context.Context, _, _, _, _ string) (azcore.AccessToken, error) {
-						return hang(ctx)
-					})
-				reconciler = NewV1beta1Reconciler(&V1beta1ReconcilerOpts{CoreOpts: coreOpts, Auth: auth})
-			} else {
-				reconciler = NewV1beta2Reconciler(&V1beta2ReconcilerOpts{
-					CoreOpts: coreOpts,
-					fetchArmToken: func(ctx context.Context, _ msiacrpullv1beta2.AcrPullBindingSpec, _, _, _ string) (azcore.AccessToken, error) {
-						return hang(ctx)
-					},
-				})
-			}
-
-			// the parent deadline only keeps a regression from hanging the test; it must not be what stops the call
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
-			_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: crclient.ObjectKeyFromObject(binding)})
-			const expected = "credential generation timed out after 50ms"
-			if err == nil || !strings.Contains(err.Error(), expected) {
-				t.Fatalf("expected reconcile error containing %q, got %v", expected, err)
-			}
-			if client.statusWriter.updates != 1 {
-				t.Fatalf("status updates = %d, want 1", client.statusWriter.updates)
-			}
-
-			stored := binding.DeepCopyObject().(crclient.Object)
-			if err := fakeClient.Get(ctx, crclient.ObjectKeyFromObject(binding), stored); err != nil {
-				t.Fatal(err)
-			}
-			var status string
-			switch b := stored.(type) {
-			case *msiacrpullv1beta1.AcrPullBinding:
-				status = b.Status.Error
-			case *msiacrpullv1beta2.AcrPullBinding:
-				status = b.Status.Error
-			}
-			if !strings.HasPrefix(status, expected) {
-				t.Fatalf("expected status error starting with %q, got %q", expected, status)
-			}
-		})
+				if !strings.HasPrefix(status, testCase.expected) {
+					t.Fatalf("expected status error starting with %q, got %q", testCase.expected, status)
+				}
+			})
+		}
 	}
 }
 

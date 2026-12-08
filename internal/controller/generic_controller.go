@@ -253,18 +253,28 @@ func (r *genericReconciler[O]) reconcile(ctx context.Context, logger logr.Logger
 
 var errCredentialTimeout = errors.New("credential generation timed out")
 
+// statusUpdateReserve is the part of a reconciliation's deadline that credential generation leaves unused, so that a
+// credential timeout can still be recorded in the pull binding's status.
+const statusUpdateReserve = 10 * time.Second
+
 // createPullCredential bounds credential generation, since each controller has a fixed number of workers and a hung
 // call to Azure would otherwise stop the controller from processing any other pull binding, including deletions.
 func (r *genericReconciler[O]) createPullCredential(ctx context.Context, acrBinding O, serviceAccount *corev1.ServiceAccount) (string, time.Time, error) {
-	if r.CredentialTimeout <= 0 {
+	timeout := r.CredentialTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		// rounding keeps the status message, which includes the timeout, stable across retries
+		if available := time.Until(deadline) - statusUpdateReserve; timeout <= 0 || available < timeout {
+			timeout = max(available.Round(time.Second), 0)
+		}
+	} else if timeout <= 0 {
 		return r.CreatePullCredential(ctx, acrBinding, serviceAccount)
 	}
 
-	ctx, cancel := context.WithTimeoutCause(ctx, r.CredentialTimeout, errCredentialTimeout)
+	ctx, cancel := context.WithTimeoutCause(ctx, timeout, errCredentialTimeout)
 	defer cancel()
 	dockerConfig, expiresOn, err := r.CreatePullCredential(ctx, acrBinding, serviceAccount)
 	if err != nil && errors.Is(context.Cause(ctx), errCredentialTimeout) {
-		err = fmt.Errorf("%w after %s: %w", errCredentialTimeout, r.CredentialTimeout, err)
+		err = fmt.Errorf("%w after %s: %w", errCredentialTimeout, timeout, err)
 	}
 	return dockerConfig, expiresOn, err
 }
