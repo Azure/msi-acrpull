@@ -63,8 +63,8 @@ finalizer, the controller limits how long that work may take:
   credential times out records the error in its status and is retried with backoff.
 - `--reconcile-timeout` (Helm `reconcileTimeout`, default `2m`) bounds a whole reconciliation, including calls to the
   Kubernetes API server, and must be longer than `--credential-timeout`.
-- `--max-concurrent-reconciles` (Helm `maxConcurrentReconciles`, default `5`) sets how many bindings each controller
-  reconciles in parallel.
+- `--max-concurrent-reconciles` (Helm `maxConcurrentReconciles`, default `5`) sets how many bindings each
+  `AcrPullBinding` controller reconciles in parallel.
 
 Set either timeout to `0` to disable it.
 

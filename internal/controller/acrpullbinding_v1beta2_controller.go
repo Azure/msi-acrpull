@@ -19,6 +19,7 @@ import (
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
+	crcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
@@ -31,6 +32,10 @@ type CoreOpts struct {
 	// CredentialTimeout bounds the generation of each pull credential, including calls to Azure and to mint service
 	// account tokens. Zero disables the limit.
 	CredentialTimeout time.Duration
+
+	// MaxConcurrentReconciles sets how many pull bindings the controller reconciles in parallel. Zero uses the
+	// controller-runtime default.
+	MaxConcurrentReconciles int
 
 	now func() time.Time
 }
@@ -188,7 +193,8 @@ func NewV1beta2Reconciler(opts *V1beta2ReconcilerOpts) *PullBindingReconciler {
 			LabelSelector: func() (labels.Selector, error) {
 				return acrPullBindingLabelSelector(opts.PullBindingLabelSelectorString)
 			},
-			now: opts.now,
+			MaxConcurrentReconciles: opts.MaxConcurrentReconciles,
+			now:                     opts.now,
 		},
 	}
 }
@@ -208,6 +214,7 @@ func (r *PullBindingReconciler) SetupWithManager(ctx context.Context, mgr ctrl.M
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&msiacrpullv1beta2.AcrPullBinding{}).
 		Named("acr-pull-binding-v1beta2").
+		WithOptions(crcontroller.Options{MaxConcurrentReconciles: r.MaxConcurrentReconciles}).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(enqueuePullBindingsForPullSecret(mgr))).
 		Watches(&corev1.ServiceAccount{}, handler.EnqueueRequestsFromMapFunc(enqueueV1beta2PullBindingsForServiceAccount(mgr))).
 		Complete(r)

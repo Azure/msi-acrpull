@@ -76,7 +76,7 @@ func main() {
 	flag.Var(&allowedACRServerSuffixesFlag, "allowed-acr-server-suffixes", "Comma-separated list of ACR server domain suffixes the controller may exchange tokens with. May be specified multiple times. If empty, no ACR server suffix validation is performed.")
 	flag.DurationVar(&credentialTimeout, "credential-timeout", 30*time.Second, "The maximum time to spend generating one pull credential, including calls to IMDS, Entra ID and ACR. Set to 0 to disable the limit.")
 	flag.DurationVar(&reconcileTimeout, "reconcile-timeout", 2*time.Minute, "The maximum time for one reconciliation. Must be longer than --credential-timeout. Set to 0 to disable the limit.")
-	flag.IntVar(&maxConcurrentReconciles, "max-concurrent-reconciles", 5, "The maximum number of concurrent reconciliations for each controller.")
+	flag.IntVar(&maxConcurrentReconciles, "max-concurrent-reconciles", 5, "The maximum number of concurrent reconciliations for each AcrPullBinding controller.")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -158,8 +158,7 @@ func main() {
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "aks.azure.com",
 		Controller: config.Controller{
-			MaxConcurrentReconciles: maxConcurrentReconciles,
-			ReconciliationTimeout:   reconcileTimeout,
+			ReconciliationTimeout: reconcileTimeout,
 		},
 	})
 	if err != nil {
@@ -168,10 +167,11 @@ func main() {
 	}
 	apbReconciler := controller.NewV1beta1Reconciler(&controller.V1beta1ReconcilerOpts{
 		CoreOpts: controller.CoreOpts{
-			Client:            mgr.GetClient(),
-			Logger:            ctrl.Log.WithName("controller").WithName("AcrPullBinding"),
-			Scheme:            mgr.GetScheme(),
-			CredentialTimeout: credentialTimeout,
+			Client:                  mgr.GetClient(),
+			Logger:                  ctrl.Log.WithName("controller").WithName("AcrPullBinding"),
+			Scheme:                  mgr.GetScheme(),
+			CredentialTimeout:       credentialTimeout,
+			MaxConcurrentReconciles: maxConcurrentReconciles,
 		},
 		Auth:                             authorizer.NewAuthorizer(),
 		DefaultManagedIdentityResourceID: defaultManagedIdentityResourceID,
@@ -192,10 +192,11 @@ func main() {
 
 	v1beta2Reconciler := controller.NewV1beta2Reconciler(&controller.V1beta2ReconcilerOpts{
 		CoreOpts: controller.CoreOpts{
-			Client:            mgr.GetClient(),
-			Logger:            ctrl.Log.WithName("controller").WithName("AcrPullBindingV1beta2"),
-			Scheme:            mgr.GetScheme(),
-			CredentialTimeout: credentialTimeout,
+			Client:                  mgr.GetClient(),
+			Logger:                  ctrl.Log.WithName("controller").WithName("AcrPullBindingV1beta2"),
+			Scheme:                  mgr.GetScheme(),
+			CredentialTimeout:       credentialTimeout,
+			MaxConcurrentReconciles: maxConcurrentReconciles,
 		},
 		TTLRotationFraction:            ttlRotationFraction,
 		ServiceAccountTokenAudience:    serviceAccountTokenAudience,

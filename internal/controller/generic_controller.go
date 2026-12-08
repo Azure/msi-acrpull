@@ -51,6 +51,8 @@ type genericReconciler[O pullBinding] struct {
 
 	LabelSelector func() (labels.Selector, error)
 
+	MaxConcurrentReconciles int
+
 	now func() time.Time
 }
 
