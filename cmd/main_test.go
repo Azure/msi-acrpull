@@ -17,7 +17,9 @@ func TestValidateReconcileLimits(t *testing.T) {
 	}{
 		{name: "defaults", credentialTimeout: 30 * time.Second, reconcileTimeout: 2 * time.Minute, concurrency: 5},
 		{name: "timeouts disabled", concurrency: 1},
-		{name: "reconcile timeout not longer than credential timeout", credentialTimeout: time.Minute, reconcileTimeout: time.Minute, concurrency: 5, wantErr: true},
+		{name: "credential timeout disabled", reconcileTimeout: 2 * time.Minute, concurrency: 5},
+		{name: "reconcile timeout leaves no time to record a credential timeout", credentialTimeout: time.Second, reconcileTimeout: 5 * time.Second, concurrency: 5, wantErr: true},
+		{name: "reconcile timeout leaves no time for credential generation", reconcileTimeout: 10 * time.Second, concurrency: 5, wantErr: true},
 		{name: "negative timeout", credentialTimeout: -time.Second, concurrency: 5, wantErr: true},
 		{name: "no workers", credentialTimeout: 30 * time.Second, reconcileTimeout: 2 * time.Minute, wantErr: true},
 	} {

@@ -62,7 +62,8 @@ finalizer, the controller limits how long that work may take:
   HTTP attempt to Azure is also limited to 10 seconds, so a stuck attempt is retried within that budget. A binding whose
   credential times out records the error in its status and is retried with backoff.
 - `--reconcile-timeout` (Helm `reconcileTimeout`, default `2m`) bounds a whole reconciliation, including calls to the
-  Kubernetes API server, and must be longer than `--credential-timeout`.
+  Kubernetes API server, and must be more than 10 seconds longer than `--credential-timeout`. Credential generation
+  always stops 10 seconds before this deadline, so that a timeout can be recorded in the binding's status.
 - `--max-concurrent-reconciles` (Helm `maxConcurrentReconciles`, default `5`) sets how many bindings each
   `AcrPullBinding` controller reconciles in parallel.
 

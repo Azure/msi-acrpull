@@ -75,7 +75,7 @@ func main() {
 	flag.IntVar(&kubeAPIBurst, "kube-api-burst", 30, "Burst to use while talking with the Kubernetes API server.")
 	flag.Var(&allowedACRServerSuffixesFlag, "allowed-acr-server-suffixes", "Comma-separated list of ACR server domain suffixes the controller may exchange tokens with. May be specified multiple times. If empty, no ACR server suffix validation is performed.")
 	flag.DurationVar(&credentialTimeout, "credential-timeout", 30*time.Second, "The maximum time to spend generating one pull credential, including calls to IMDS, Entra ID and ACR. Set to 0 to disable the limit.")
-	flag.DurationVar(&reconcileTimeout, "reconcile-timeout", 2*time.Minute, "The maximum time for one reconciliation. Must be longer than --credential-timeout. Set to 0 to disable the limit.")
+	flag.DurationVar(&reconcileTimeout, "reconcile-timeout", 2*time.Minute, fmt.Sprintf("The maximum time for one reconciliation. Must be more than %s longer than --credential-timeout. Set to 0 to disable the limit.", controller.StatusUpdateReserve))
 	flag.IntVar(&maxConcurrentReconciles, "max-concurrent-reconciles", 5, "The maximum number of concurrent reconciliations for each AcrPullBinding controller.")
 	opts := zap.Options{
 		Development: true,
@@ -242,9 +242,10 @@ func validateReconcileLimits(credentialTimeout, reconcileTimeout time.Duration, 
 	if credentialTimeout < 0 || reconcileTimeout < 0 {
 		return errors.New("--credential-timeout and --reconcile-timeout must not be negative")
 	}
-	// the reconciliation needs time left after a credential timeout to record the failure in the pull binding's status
-	if credentialTimeout > 0 && reconcileTimeout > 0 && reconcileTimeout <= credentialTimeout {
-		return fmt.Errorf("--reconcile-timeout (%s) must be longer than --credential-timeout (%s)", reconcileTimeout, credentialTimeout)
+	// a reconciliation must leave time for credential generation and, after that, for recording a timeout in the pull
+	// binding's status
+	if reconcileTimeout > 0 && reconcileTimeout <= credentialTimeout+controller.StatusUpdateReserve {
+		return fmt.Errorf("--reconcile-timeout (%s) must be more than %s longer than --credential-timeout (%s)", reconcileTimeout, controller.StatusUpdateReserve, credentialTimeout)
 	}
 	if maxConcurrentReconciles < 1 {
 		return fmt.Errorf("--max-concurrent-reconciles must be at least 1, got %d", maxConcurrentReconciles)

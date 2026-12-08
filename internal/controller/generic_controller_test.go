@@ -596,7 +596,7 @@ func TestReconcilersTimeOutHungCredentialGeneration(t *testing.T) {
 		{
 			name:              "reconcile deadline",
 			credentialTimeout: time.Minute,
-			reconcileTimeout:  statusUpdateReserve + time.Second,
+			reconcileTimeout:  StatusUpdateReserve + time.Second,
 			expected:          "credential generation timed out after 1s",
 		},
 	} {
