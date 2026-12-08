@@ -28,6 +28,10 @@ type CoreOpts struct {
 	Logger logr.Logger
 	Scheme *runtime.Scheme
 
+	// CredentialTimeout bounds the generation of each pull credential, including calls to Azure and to mint service
+	// account tokens. Zero disables the limit.
+	CredentialTimeout time.Duration
+
 	now func() time.Time
 }
 
@@ -148,6 +152,7 @@ func NewV1beta2Reconciler(opts *V1beta2ReconcilerOpts) *PullBindingReconciler {
 				}
 				return dockerConfig, acrToken.ExpiresOn, nil
 			},
+			CredentialTimeout: opts.CredentialTimeout,
 			GetStatusError: func(binding *msiacrpullv1beta2.AcrPullBinding) string {
 				return binding.Status.Error
 			},

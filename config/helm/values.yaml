@@ -7,5 +7,8 @@ affinity: {}
 ttlRotationFraction: 0.5
 kubeAPIQPS: 20
 kubeAPIBurst: 30
+credentialTimeout: 30s
+reconcileTimeout: 2m
+maxConcurrentReconciles: 5
 allowedACRServerSuffixes:
   - azurecr.io

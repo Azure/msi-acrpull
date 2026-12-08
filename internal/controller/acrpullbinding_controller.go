@@ -112,6 +112,7 @@ func NewV1beta1Reconciler(opts *V1beta1ReconcilerOpts) *AcrPullBindingReconciler
 
 				return dockerConfig, acrAccessToken.ExpiresOn, nil
 			},
+			CredentialTimeout: opts.CredentialTimeout,
 			GetStatusError: func(binding *msiacrpullv1beta1.AcrPullBinding) string {
 				return binding.Status.Error
 			},

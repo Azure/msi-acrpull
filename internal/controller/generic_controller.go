@@ -38,6 +38,7 @@ type genericReconciler[O pullBinding] struct {
 	ValidateBinding       func(O) error
 
 	CreatePullCredential func(context.Context, O, *corev1.ServiceAccount) (string, time.Time, error)
+	CredentialTimeout    time.Duration
 
 	GetStatusError    func(O) string
 	UpdateStatusError func(O, string) O
@@ -188,7 +189,7 @@ func (r *genericReconciler[O]) reconcile(ctx context.Context, logger logr.Logger
 	if pullSecretMissing || pullSecretNeedsRefresh || pullSecretInputsChanged {
 		logger.WithValues("pullSecretMissing", pullSecretMissing, "pullSecretNeedsRefresh", pullSecretNeedsRefresh, "pullSecretInputsChanged", pullSecretInputsChanged).Info("generating new pull credential")
 
-		dockerConfig, expiresOn, err := r.CreatePullCredential(ctx, acrBinding, serviceAccount)
+		dockerConfig, expiresOn, err := r.createPullCredential(ctx, acrBinding, serviceAccount)
 		if err != nil {
 			logger.Error(err, "failed to generate pull credential")
 			return r.statusErrorAction(acrBinding, credentialStatusMessage(err), !isPermanentCredentialError(err))
@@ -246,6 +247,24 @@ func (r *genericReconciler[O]) reconcile(ctx context.Context, logger logr.Logger
 	}
 
 	return r.setSuccessStatus(logger, acrBinding, pullSecret)
+}
+
+var errCredentialTimeout = errors.New("credential generation timed out")
+
+// createPullCredential bounds credential generation, since each controller has a fixed number of workers and a hung
+// call to Azure would otherwise stop the controller from processing any other pull binding, including deletions.
+func (r *genericReconciler[O]) createPullCredential(ctx context.Context, acrBinding O, serviceAccount *corev1.ServiceAccount) (string, time.Time, error) {
+	if r.CredentialTimeout <= 0 {
+		return r.CreatePullCredential(ctx, acrBinding, serviceAccount)
+	}
+
+	ctx, cancel := context.WithTimeoutCause(ctx, r.CredentialTimeout, errCredentialTimeout)
+	defer cancel()
+	dockerConfig, expiresOn, err := r.CreatePullCredential(ctx, acrBinding, serviceAccount)
+	if err != nil && errors.Is(context.Cause(ctx), errCredentialTimeout) {
+		err = fmt.Errorf("%w after %s: %w", errCredentialTimeout, r.CredentialTimeout, err)
+	}
+	return dockerConfig, expiresOn, err
 }
 
 func (r *genericReconciler[O]) statusErrorAction(acrBinding O, message string, retry bool) *action[O] {
