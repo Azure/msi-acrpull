@@ -585,19 +585,16 @@ func TestReconcilersTimeOutHungCredentialGeneration(t *testing.T) {
 		name              string
 		credentialTimeout time.Duration
 		reconcileTimeout  time.Duration
-		expected          string
 	}{
 		{
 			name:              "credential timeout",
 			credentialTimeout: 50 * time.Millisecond,
 			reconcileTimeout:  time.Minute,
-			expected:          "credential generation timed out after 50ms",
 		},
 		{
 			name:              "reconcile deadline",
 			credentialTimeout: time.Minute,
 			reconcileTimeout:  StatusUpdateReserve + time.Second,
-			expected:          "credential generation timed out after 1s",
 		},
 	} {
 		for _, apiVersion := range []string{"v1beta1", "v1beta2"} {
@@ -658,8 +655,13 @@ func TestReconcilersTimeOutHungCredentialGeneration(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), testCase.reconcileTimeout)
 				defer cancel()
 				_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: crclient.ObjectKeyFromObject(binding)})
-				if err == nil || !strings.Contains(err.Error(), testCase.expected) {
-					t.Fatalf("expected reconcile error containing %q, got %v", testCase.expected, err)
+				// the status must not depend on which limit stopped the call, or it would change between retries
+				expected := "credential generation timed out: failed to retrieve ARM token: context deadline exceeded"
+				if apiVersion == "v1beta1" {
+					expected = "credential generation timed out: failed to retrieve ACR access token: context deadline exceeded"
+				}
+				if err == nil || !strings.HasSuffix(err.Error(), expected) {
+					t.Fatalf("expected reconcile error ending with %q, got %v", expected, err)
 				}
 				if ctx.Err() != nil {
 					t.Fatal("credential generation left no time in the reconciliation to record the timeout")
@@ -679,8 +681,8 @@ func TestReconcilersTimeOutHungCredentialGeneration(t *testing.T) {
 				case *msiacrpullv1beta2.AcrPullBinding:
 					status = b.Status.Error
 				}
-				if !strings.HasPrefix(status, testCase.expected) {
-					t.Fatalf("expected status error starting with %q, got %q", testCase.expected, status)
+				if status != expected {
+					t.Fatalf("status error = %q, want %q", status, expected)
 				}
 			})
 		}
