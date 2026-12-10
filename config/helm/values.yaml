@@ -12,3 +12,5 @@ reconcileTimeout: 2m
 maxConcurrentReconciles: 5
 allowedACRServerSuffixes:
   - azurecr.io
+identityBindingProxy:
+  enabled: false
