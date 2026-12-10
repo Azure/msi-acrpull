@@ -9,3 +9,5 @@ kubeAPIQPS: 20
 kubeAPIBurst: 30
 allowedACRServerSuffixes:
   - azurecr.io
+identityBindingProxy:
+  enabled: false

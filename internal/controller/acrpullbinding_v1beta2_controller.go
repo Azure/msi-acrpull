@@ -23,6 +23,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
+const identityBindingTokenAudience = "api://AKSIdentityBinding"
+
 type CoreOpts struct {
 	Client crclient.Client
 	Logger logr.Logger
@@ -31,7 +33,7 @@ type CoreOpts struct {
 	now func() time.Time
 }
 
-type ServiceAccountTokenMinter func(ctx context.Context, serviceAccountNamespace, serviceAccountName string) (*authenticationv1.TokenRequest, error)
+type ServiceAccountTokenMinter func(ctx context.Context, serviceAccountNamespace, serviceAccountName, audience string) (*authenticationv1.TokenRequest, error)
 type armTokenFetcher func(ctx context.Context, spec msiacrpullv1beta2.AcrPullBindingSpec, tenantId, clientId, serviceAccountToken string) (azcore.AccessToken, error)
 type armAcrTokenExchanger func(ctx context.Context, armToken azcore.AccessToken, spec msiacrpullv1beta2.AcrConfiguration) (azcore.AccessToken, error)
 
@@ -62,10 +64,10 @@ func NewV1beta2Reconciler(opts *V1beta2ReconcilerOpts) *PullBindingReconciler {
 		opts.exchangeArmTokenForAcrToken = authorizer.ExchangeACRAccessTokenForSpec
 	}
 	if opts.mintToken == nil {
-		opts.mintToken = func(ctx context.Context, serviceAccountNamespace, serviceAccountName string) (*authenticationv1.TokenRequest, error) {
+		opts.mintToken = func(ctx context.Context, serviceAccountNamespace, serviceAccountName, audience string) (*authenticationv1.TokenRequest, error) {
 			return opts.ServiceAccountClient.ServiceAccounts(serviceAccountNamespace).CreateToken(ctx, serviceAccountName, &authenticationv1.TokenRequest{
 				Spec: authenticationv1.TokenRequestSpec{
-					Audiences: []string{opts.ServiceAccountTokenAudience},
+					Audiences: []string{audience},
 				},
 			}, metav1.CreateOptions{})
 		}
@@ -125,7 +127,22 @@ func NewV1beta2Reconciler(opts *V1beta2ReconcilerOpts) *PullBindingReconciler {
 						}
 					}
 
-					response, err := opts.mintToken(ctx, serviceAccount.Namespace, serviceAccount.Name)
+					var audience string
+					switch binding.Spec.Auth.WorkloadIdentity.TokenExchange {
+					case "", msiacrpullv1beta2.TokenExchangeFederatedIdentityCredential:
+						// Preserve the existing audience, including a custom flag value.
+						audience = opts.ServiceAccountTokenAudience
+					case msiacrpullv1beta2.TokenExchangeIdentityBinding:
+						audience = identityBindingTokenAudience
+					default:
+						// Note: Should not happen.
+						return "", time.Time{}, permanentCredentialError{
+							fmt.Errorf("unsupported token exchange mode %q",
+								binding.Spec.Auth.WorkloadIdentity.TokenExchange),
+						}
+					}
+
+					response, err := opts.mintToken(ctx, serviceAccount.Namespace, serviceAccount.Name, audience)
 					if err != nil {
 						return "", time.Time{}, fmt.Errorf("failed to mint service account token: %w", err)
 					}

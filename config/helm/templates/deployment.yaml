@@ -15,6 +15,13 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: acrpull
+        {{- if .Values.identityBindingProxy.enabled }}
+        azure.workload.identity/use: "true"
+        {{- end }}
+      {{- if .Values.identityBindingProxy.enabled }}
+      annotations:
+        azure.workload.identity/use-identity-binding: "true"
+      {{- end }}
     spec:
       securityContext:
         runAsNonRoot: true
