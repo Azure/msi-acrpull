@@ -171,8 +171,7 @@ spec:
 > NOTE: the following steps are not recommended, but remain here for posterity. Prefer to use federated workload identity.
 
 Once an AKS cluster is stood up, a user-assigned managed identity may be bound to the VMSS for the worker nodes using
-some imperative logic and the `az` CLI. Refer to the end-to-end test's `Makefile` target for `_output/system-vmss-puller.json`
-as an example.
+`az vmss identity assign`. Apply the updated identity configuration to existing instances with `az vmss update-instances`.
 
 Create an `ACRPullBinding` to project this credential:
 
