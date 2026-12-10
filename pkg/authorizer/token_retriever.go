@@ -24,7 +24,10 @@ func AcquireARMToken(ctx context.Context, id azidentity.ManagedIDKind) (azcore.A
 		customARMResource = defaultARMResource
 	}
 
-	cred, err := azidentity.NewManagedIdentityCredential(&azidentity.ManagedIdentityCredentialOptions{ID: id})
+	cred, err := azidentity.NewManagedIdentityCredential(&azidentity.ManagedIdentityCredentialOptions{
+		ID:    id,
+		Retry: policy.RetryOptions{TryTimeout: tryTimeout},
+	})
 	if err != nil {
 		return azcore.AccessToken{}, fmt.Errorf("failed to build managed identity credential: %w", err)
 	}
@@ -44,7 +47,10 @@ func ARMTokenForBinding(ctx context.Context, spec msiacrpullv1beta2.AcrPullBindi
 		} else if spec.Auth.ManagedIdentity.ResourceID != "" {
 			id = azidentity.ResourceID(spec.Auth.ManagedIdentity.ResourceID)
 		}
-		credential, err = azidentity.NewManagedIdentityCredential(&azidentity.ManagedIdentityCredentialOptions{ID: id})
+		credential, err = azidentity.NewManagedIdentityCredential(&azidentity.ManagedIdentityCredentialOptions{
+			ID:    id,
+			Retry: policy.RetryOptions{TryTimeout: tryTimeout},
+		})
 	case spec.Auth.WorkloadIdentity != nil:
 		// n.b. the built-in azidentity.WorkloadIdentityCredential assumes we're loading a service account token
 		// from a file in a Pod, where the Kubernetes API server is rotating it, etc. Unfortunately that is not
@@ -53,11 +59,10 @@ func ARMTokenForBinding(ctx context.Context, spec msiacrpullv1beta2.AcrPullBindi
 		credential, err = azidentity.NewClientAssertionCredential(tenantId, clientId, func(ctx context.Context) (string, error) {
 			return serviceAccountToken, nil
 		}, &azidentity.ClientAssertionCredentialOptions{
-			ClientOptions: azcore.ClientOptions{
-				Cloud: cloud.Configuration{
-					ActiveDirectoryAuthorityHost: env.ActiveDirectoryAuthorityHost,
-				},
+			Cloud: cloud.Configuration{
+				ActiveDirectoryAuthorityHost: env.ActiveDirectoryAuthorityHost,
 			},
+			Retry:                    policy.RetryOptions{TryTimeout: tryTimeout},
 			DisableInstanceDiscovery: true,
 		})
 	}

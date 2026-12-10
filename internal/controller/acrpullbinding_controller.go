@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	crcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
@@ -112,6 +113,7 @@ func NewV1beta1Reconciler(opts *V1beta1ReconcilerOpts) *AcrPullBindingReconciler
 
 				return dockerConfig, acrAccessToken.ExpiresOn, nil
 			},
+			CredentialTimeout: opts.CredentialTimeout,
 			GetStatusError: func(binding *msiacrpullv1beta1.AcrPullBinding) string {
 				return binding.Status.Error
 			},
@@ -146,7 +148,8 @@ func NewV1beta1Reconciler(opts *V1beta1ReconcilerOpts) *AcrPullBindingReconciler
 			LabelSelector: func() (labels.Selector, error) {
 				return acrPullBindingLabelSelector(opts.PullBindingLabelSelectorString)
 			},
-			now: opts.now,
+			MaxConcurrentReconciles: opts.MaxConcurrentReconciles,
+			now:                     opts.now,
 		},
 	}
 }
@@ -256,6 +259,7 @@ func (r *AcrPullBindingReconciler) SetupWithManager(ctx context.Context, mgr ctr
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&msiacrpullv1beta1.AcrPullBinding{}).
 		Named("acr-pull-binding").
+		WithOptions(crcontroller.Options{MaxConcurrentReconciles: r.MaxConcurrentReconciles}).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(enqueuePullBindingsForPullSecret(mgr))).
 		Watches(&corev1.ServiceAccount{}, handler.EnqueueRequestsFromMapFunc(enqueuePullBindingsForServiceAccount(mgr))).
 		Complete(r)

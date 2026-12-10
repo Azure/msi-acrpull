@@ -13,6 +13,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/containers/azcontainerregistry"
 )
 
@@ -23,7 +24,9 @@ func ExchangeACRAccessToken(ctx context.Context, armToken azcore.AccessToken, ac
 		return azcore.AccessToken{}, fmt.Errorf("failed to parse ACR endpoint: %w", err)
 	}
 
-	client, err := azcontainerregistry.NewAuthenticationClient(endpoint.String(), nil)
+	client, err := azcontainerregistry.NewAuthenticationClient(endpoint.String(), &azcontainerregistry.AuthenticationClientOptions{
+		Retry: policy.RetryOptions{TryTimeout: tryTimeout},
+	})
 	if err != nil {
 		return azcore.AccessToken{}, fmt.Errorf("failed to create ACR authentication client: %w", err)
 	}

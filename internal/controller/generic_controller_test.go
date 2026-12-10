@@ -574,6 +574,146 @@ func TestReconcilersRetryCredentialErrorsWithoutStatusChurn(t *testing.T) {
 	}
 }
 
+func TestReconcilersTimeOutHungCredentialGeneration(t *testing.T) {
+	// hang simulates a request to Azure that never receives a response
+	hang := func(ctx context.Context) (azcore.AccessToken, error) {
+		<-ctx.Done()
+		return azcore.AccessToken{}, ctx.Err()
+	}
+
+	for _, testCase := range []struct {
+		name              string
+		credentialTimeout time.Duration
+		reconcileTimeout  time.Duration
+	}{
+		{
+			name:              "credential timeout",
+			credentialTimeout: 50 * time.Millisecond,
+			reconcileTimeout:  time.Minute,
+		},
+		{
+			name:              "reconcile deadline",
+			credentialTimeout: time.Minute,
+			reconcileTimeout:  StatusUpdateReserve + time.Second,
+		},
+	} {
+		for _, apiVersion := range []string{"v1beta1", "v1beta2"} {
+			t.Run(testCase.name+"/"+apiVersion, func(t *testing.T) {
+				s := runtime.NewScheme()
+				for _, addToScheme := range []func(*runtime.Scheme) error{corev1.AddToScheme, msiacrpullv1beta1.AddToScheme, msiacrpullv1beta2.AddToScheme} {
+					if err := addToScheme(s); err != nil {
+						t.Fatal(err)
+					}
+				}
+				meta := metav1.ObjectMeta{Namespace: "ns", Name: "binding", Finalizers: []string{msiAcrPullFinalizerName}}
+				var binding crclient.Object = &msiacrpullv1beta2.AcrPullBinding{
+					ObjectMeta: meta,
+					Spec: msiacrpullv1beta2.AcrPullBindingSpec{
+						ServiceAccountName: "delegate",
+						ACR:                msiacrpullv1beta2.AcrConfiguration{Server: "registry.azurecr.io"},
+						Auth: msiacrpullv1beta2.AuthenticationMethod{
+							ManagedIdentity: &msiacrpullv1beta2.ManagedIdentityAuth{ClientID: "identity"},
+						},
+					},
+				}
+				if apiVersion == "v1beta1" {
+					binding = &msiacrpullv1beta1.AcrPullBinding{
+						ObjectMeta: meta,
+						Spec:       msiacrpullv1beta1.AcrPullBindingSpec{AcrServer: "registry.azurecr.io", ServiceAccountName: "delegate"},
+					}
+				}
+				sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "delegate"}}
+				fakeClient := fake.NewClientBuilder().WithScheme(s).
+					WithObjects(binding, sa).WithStatusSubresource(binding).
+					WithIndex(&corev1.Secret{}, pullBindingField, indexPullSecretByPullBinding).
+					WithIndex(&corev1.ServiceAccount{}, imagePullSecretsField, func(crclient.Object) []string { return nil }).
+					Build()
+				client := &recordingClient{
+					Client:       fakeClient,
+					statusWriter: &recordingStatusWriter{SubResourceWriter: fakeClient.Status()},
+				}
+				var logs []string
+				logger := funcr.New(func(prefix, args string) {
+					logs = append(logs, prefix+args)
+				}, funcr.Options{})
+				coreOpts := CoreOpts{Client: client, Scheme: s, Logger: logger, CredentialTimeout: testCase.credentialTimeout}
+				timeoutDuringExchange := false
+
+				var reconciler reconcile.Reconciler
+				if apiVersion == "v1beta1" {
+					auth := mock_authorizer.NewMockInterface(gomock.NewController(t))
+					auth.EXPECT().AcquireACRAccessToken(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+						DoAndReturn(func(ctx context.Context, _, _, _, _ string) (azcore.AccessToken, error) {
+							return hang(ctx)
+						}).Times(2)
+					reconciler = NewV1beta1Reconciler(&V1beta1ReconcilerOpts{CoreOpts: coreOpts, Auth: auth})
+				} else {
+					reconciler = NewV1beta2Reconciler(&V1beta2ReconcilerOpts{
+						CoreOpts: coreOpts,
+						fetchArmToken: func(ctx context.Context, _ msiacrpullv1beta2.AcrPullBindingSpec, _, _, _ string) (azcore.AccessToken, error) {
+							if timeoutDuringExchange {
+								return azcore.AccessToken{Token: "arm-token"}, nil
+							}
+							return hang(ctx)
+						},
+						exchangeArmTokenForAcrToken: func(ctx context.Context, _ azcore.AccessToken, _ msiacrpullv1beta2.AcrConfiguration) (azcore.AccessToken, error) {
+							return hang(ctx)
+						},
+					})
+				}
+
+				for attempt := range 2 {
+					timeoutDuringExchange = attempt == 1
+					logs = nil
+					// mirrors the deadline controller-runtime sets for each reconciliation
+					ctx, cancel := context.WithTimeout(t.Context(), testCase.reconcileTimeout)
+					result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: crclient.ObjectKeyFromObject(binding)})
+					ctxErr := ctx.Err()
+					cancel()
+					const expected = "credential generation timed out"
+					const expectedRetry = "retrying after credential generation failure: " + expected
+					if err == nil || err.Error() != expectedRetry {
+						t.Fatalf("attempt %d: expected retry error %q, got %v", attempt+1, expectedRetry, err)
+					}
+					if !result.IsZero() {
+						t.Fatalf("expected controller-runtime backoff, got %#v", result)
+					}
+					if ctxErr != nil {
+						t.Fatal("credential generation left no time in the reconciliation to record the timeout")
+					}
+					if client.statusWriter.updates != 1 {
+						t.Fatalf("attempt %d: status updates = %d, want 1", attempt+1, client.statusWriter.updates)
+					}
+					operation := "failed to retrieve ARM token"
+					if apiVersion == "v1beta1" {
+						operation = "failed to retrieve ACR access token"
+					} else if timeoutDuringExchange {
+						operation = "failed to retrieve ACR token"
+					}
+					if output := strings.Join(logs, "\n"); !strings.Contains(output, operation+": context deadline exceeded") || !strings.Contains(output, `"timeout"`) {
+						t.Fatalf("attempt %d: expected underlying error and effective timeout in logs, got %s", attempt+1, output)
+					}
+
+					stored := binding.DeepCopyObject().(crclient.Object)
+					if err := fakeClient.Get(t.Context(), crclient.ObjectKeyFromObject(binding), stored); err != nil {
+						t.Fatal(err)
+					}
+					var status string
+					switch b := stored.(type) {
+					case *msiacrpullv1beta1.AcrPullBinding:
+						status = b.Status.Error
+					case *msiacrpullv1beta2.AcrPullBinding:
+						status = b.Status.Error
+					}
+					if status != expected {
+						t.Fatalf("attempt %d: status error = %q, want %q", attempt+1, status, expected)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestCredentialStatusMessageUsesStructuredServerResponseError(t *testing.T) {
 	const body = `{"errors":[{"code":"INTERNAL_ERROR","message":"The registry service is temporarily unavailable"}]}`
 	err := credentialGenerationError{

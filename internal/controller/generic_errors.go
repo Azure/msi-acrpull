@@ -28,6 +28,10 @@ func (e credentialGenerationError) Unwrap() error {
 }
 
 func credentialStatusMessage(err error) string {
+	if errors.Is(err, errCredentialTimeout) {
+		return errCredentialTimeout.Error()
+	}
+
 	response := credentialErrorResponse(err)
 	if response == nil {
 		return err.Error()

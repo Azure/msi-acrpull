@@ -28,6 +28,16 @@ spec:
             - "--ttl-rotation-fraction={{ .Values.ttlRotationFraction }}"
             - "--kube-api-qps={{ .Values.kubeAPIQPS }}"
             - "--kube-api-burst={{ .Values.kubeAPIBurst }}"
+            {{- /* omitted when unset, e.g. on helm upgrade --reuse-values, so the controller's defaults apply */}}
+            {{- if hasKey .Values "credentialTimeout" }}
+            - "--credential-timeout={{ .Values.credentialTimeout }}"
+            {{- end }}
+            {{- if hasKey .Values "reconcileTimeout" }}
+            - "--reconcile-timeout={{ .Values.reconcileTimeout }}"
+            {{- end }}
+            {{- if hasKey .Values "maxConcurrentReconciles" }}
+            - "--max-concurrent-reconciles={{ .Values.maxConcurrentReconciles }}"
+            {{- end }}
             {{- with .Values.allowedACRServerSuffixes }}
             - "--allowed-acr-server-suffixes={{ join "," . }}"
             {{- end }}

@@ -52,6 +52,24 @@ suffixes. Each suffix matches the exact domain or any subdomain. The Helm chart 
 public Azure Container Registry deployments. Operators deploying to sovereign clouds should configure
 `allowedACRServerSuffixes` with the appropriate registry suffixes for their environment.
 
+### Timeouts and concurrency
+
+Generating a pull credential normally takes milliseconds, but a call to IMDS, Entra ID or ACR can hang, for example on a
+dead connection. To keep one slow binding from stalling every other binding, including deletions waiting on the
+finalizer, the controller limits how long that work may take:
+
+- `--credential-timeout` (Helm `credentialTimeout`, default `30s`) bounds the generation of one pull credential. Each
+  HTTP attempt to Azure is also limited to 10 seconds, so a stuck attempt is retried within that budget. A binding whose
+  credential times out records `credential generation timed out` in its status and is retried with backoff. The
+  effective timeout and underlying error are logged, keeping status stable across retries at different Azure operations.
+- `--reconcile-timeout` (Helm `reconcileTimeout`, default `2m`) bounds a whole reconciliation, including calls to the
+  Kubernetes API server, and must be more than 10 seconds longer than `--credential-timeout`. Credential generation
+  always stops 10 seconds before this deadline, so that a timeout can be recorded in the binding's status.
+- `--max-concurrent-reconciles` (Helm `maxConcurrentReconciles`, default `5`) sets how many bindings each
+  `AcrPullBinding` controller reconciles in parallel.
+
+Set either timeout to `0` to disable it.
+
 ## A note on pull secrets
 
 When `Pod`s are created to fulfill `Deployment`s, `DaemonSet`s, _etc_, `pod.spec.imagePullSecrets` is defaulted from

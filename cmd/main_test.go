@@ -4,7 +4,33 @@ import (
 	"flag"
 	"reflect"
 	"testing"
+	"time"
 )
+
+func TestValidateReconcileLimits(t *testing.T) {
+	for _, testCase := range []struct {
+		name              string
+		credentialTimeout time.Duration
+		reconcileTimeout  time.Duration
+		concurrency       int
+		wantErr           bool
+	}{
+		{name: "defaults", credentialTimeout: 30 * time.Second, reconcileTimeout: 2 * time.Minute, concurrency: 5},
+		{name: "timeouts disabled", concurrency: 1},
+		{name: "credential timeout disabled", reconcileTimeout: 2 * time.Minute, concurrency: 5},
+		{name: "reconcile timeout leaves no time to record a credential timeout", credentialTimeout: time.Second, reconcileTimeout: 5 * time.Second, concurrency: 5, wantErr: true},
+		{name: "reconcile timeout leaves no time for credential generation", reconcileTimeout: 10 * time.Second, concurrency: 5, wantErr: true},
+		{name: "negative timeout", credentialTimeout: -time.Second, concurrency: 5, wantErr: true},
+		{name: "no workers", credentialTimeout: 30 * time.Second, reconcileTimeout: 2 * time.Minute, wantErr: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			err := validateReconcileLimits(testCase.credentialTimeout, testCase.reconcileTimeout, testCase.concurrency)
+			if (err != nil) != testCase.wantErr {
+				t.Fatalf("wantErr = %t, got %v", testCase.wantErr, err)
+			}
+		})
+	}
+}
 
 func TestCommaSeparatedValues(t *testing.T) {
 	testCases := []struct {

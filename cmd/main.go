@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	msiacrpullv1beta2 "github.com/Azure/msi-acrpull/api/v1beta2"
 	"github.com/Azure/msi-acrpull/internal/controller"
@@ -15,6 +17,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -57,6 +60,9 @@ func main() {
 	var kubeAPIQPS float64
 	var kubeAPIBurst int
 	var allowedACRServerSuffixesFlag commaSeparatedStringSlice
+	var credentialTimeout time.Duration
+	var reconcileTimeout time.Duration
+	var maxConcurrentReconciles int
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
@@ -68,6 +74,9 @@ func main() {
 	flag.Float64Var(&kubeAPIQPS, "kube-api-qps", 20.0, "QPS to use while talking with the Kubernetes API server.")
 	flag.IntVar(&kubeAPIBurst, "kube-api-burst", 30, "Burst to use while talking with the Kubernetes API server.")
 	flag.Var(&allowedACRServerSuffixesFlag, "allowed-acr-server-suffixes", "Comma-separated list of ACR server domain suffixes the controller may exchange tokens with. May be specified multiple times. If empty, no ACR server suffix validation is performed.")
+	flag.DurationVar(&credentialTimeout, "credential-timeout", 30*time.Second, "The maximum time to spend generating one pull credential, including calls to IMDS, Entra ID and ACR. Set to 0 to disable the limit.")
+	flag.DurationVar(&reconcileTimeout, "reconcile-timeout", 2*time.Minute, fmt.Sprintf("The maximum time for one reconciliation. Must be more than %s longer than --credential-timeout. Set to 0 to disable the limit.", controller.StatusUpdateReserve))
+	flag.IntVar(&maxConcurrentReconciles, "max-concurrent-reconciles", 5, "The maximum number of concurrent reconciliations for each AcrPullBinding controller.")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -79,6 +88,10 @@ func main() {
 	defaultManagedIdentityClientID := os.Getenv(defaultManagedIdentityClientIDEnvKey)
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+	if err := validateReconcileLimits(credentialTimeout, reconcileTimeout, maxConcurrentReconciles); err != nil {
+		setupLog.Error(err, "invalid flags")
+		os.Exit(1)
+	}
 	cfg := ctrl.GetConfigOrDie()
 	cfg.QPS = float32(kubeAPIQPS)
 	cfg.Burst = kubeAPIBurst
@@ -144,6 +157,9 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "aks.azure.com",
+		Controller: config.Controller{
+			ReconciliationTimeout: reconcileTimeout,
+		},
 	})
 	if err != nil {
 		setupLog.Error(err, "unable to start manager")
@@ -151,9 +167,11 @@ func main() {
 	}
 	apbReconciler := controller.NewV1beta1Reconciler(&controller.V1beta1ReconcilerOpts{
 		CoreOpts: controller.CoreOpts{
-			Client: mgr.GetClient(),
-			Logger: ctrl.Log.WithName("controller").WithName("AcrPullBinding"),
-			Scheme: mgr.GetScheme(),
+			Client:                  mgr.GetClient(),
+			Logger:                  ctrl.Log.WithName("controller").WithName("AcrPullBinding"),
+			Scheme:                  mgr.GetScheme(),
+			CredentialTimeout:       credentialTimeout,
+			MaxConcurrentReconciles: maxConcurrentReconciles,
 		},
 		Auth:                             authorizer.NewAuthorizer(),
 		DefaultManagedIdentityResourceID: defaultManagedIdentityResourceID,
@@ -174,9 +192,11 @@ func main() {
 
 	v1beta2Reconciler := controller.NewV1beta2Reconciler(&controller.V1beta2ReconcilerOpts{
 		CoreOpts: controller.CoreOpts{
-			Client: mgr.GetClient(),
-			Logger: ctrl.Log.WithName("controller").WithName("AcrPullBindingV1beta2"),
-			Scheme: mgr.GetScheme(),
+			Client:                  mgr.GetClient(),
+			Logger:                  ctrl.Log.WithName("controller").WithName("AcrPullBindingV1beta2"),
+			Scheme:                  mgr.GetScheme(),
+			CredentialTimeout:       credentialTimeout,
+			MaxConcurrentReconciles: maxConcurrentReconciles,
 		},
 		TTLRotationFraction:            ttlRotationFraction,
 		ServiceAccountTokenAudience:    serviceAccountTokenAudience,
@@ -216,6 +236,21 @@ func main() {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+func validateReconcileLimits(credentialTimeout, reconcileTimeout time.Duration, maxConcurrentReconciles int) error {
+	if credentialTimeout < 0 || reconcileTimeout < 0 {
+		return errors.New("--credential-timeout and --reconcile-timeout must not be negative")
+	}
+	// a reconciliation must leave time for credential generation and, after that, for recording a timeout in the pull
+	// binding's status
+	if reconcileTimeout > 0 && reconcileTimeout <= credentialTimeout+controller.StatusUpdateReserve {
+		return fmt.Errorf("--reconcile-timeout (%s) must be more than %s longer than --credential-timeout (%s)", reconcileTimeout, controller.StatusUpdateReserve, credentialTimeout)
+	}
+	if maxConcurrentReconciles < 1 {
+		return fmt.Errorf("--max-concurrent-reconciles must be at least 1, got %d", maxConcurrentReconciles)
+	}
+	return nil
 }
 
 type commaSeparatedStringSlice []string

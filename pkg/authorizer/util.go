@@ -4,12 +4,17 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 )
 
 const (
 	acrUsername = "00000000-0000-0000-0000-000000000000"
+
+	// tryTimeout bounds each HTTP attempt to IMDS, Entra ID and ACR, so that a request stuck on a dead connection is
+	// retried instead of waiting for the kernel to give up on the connection (about 15 minutes on Linux).
+	tryTimeout = 10 * time.Second
 )
 
 type dockercfg struct {
