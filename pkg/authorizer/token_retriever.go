@@ -50,16 +50,43 @@ func ARMTokenForBinding(ctx context.Context, spec msiacrpullv1beta2.AcrPullBindi
 		// from a file in a Pod, where the Kubernetes API server is rotating it, etc. Unfortunately that is not
 		// our use-case here, and we certainly don't want to centralize every service account token we ever mint
 		// in the filesystem of this controller, so we can use the lower-level client assertion credential instead.
-		credential, err = azidentity.NewClientAssertionCredential(tenantId, clientId, func(ctx context.Context) (string, error) {
-			return serviceAccountToken, nil
-		}, &azidentity.ClientAssertionCredentialOptions{
+		// WorkloadIdentityCredential's EnableAzureProxy option also requires a token file.
+		// For IdentityBinding, the transport below routes ClientAssertionCredential's
+		// SDK token requests through the AKS proxy while keeping minted tokens in memory.
+		options := &azidentity.ClientAssertionCredentialOptions{
 			ClientOptions: azcore.ClientOptions{
 				Cloud: cloud.Configuration{
 					ActiveDirectoryAuthorityHost: env.ActiveDirectoryAuthorityHost,
 				},
 			},
 			DisableInstanceDiscovery: true,
-		})
+		}
+
+		switch spec.Auth.WorkloadIdentity.TokenExchange {
+		case "", msiacrpullv1beta2.TokenExchangeFederatedIdentityCredential:
+			// Existing direct exchange.
+		case msiacrpullv1beta2.TokenExchangeIdentityBinding:
+			// azidentity's proxy transport is internal to WorkloadIdentityCredential.
+			transport, err := newIdentityBindingProxyTransportFromEnv()
+			if err != nil {
+				return azcore.AccessToken{}, fmt.Errorf(
+					"configure AKS identity binding proxy: %w", err)
+			}
+			options.ClientOptions.Transport = transport
+		default:
+			return azcore.AccessToken{}, fmt.Errorf(
+				"unsupported token exchange mode %q",
+				spec.Auth.WorkloadIdentity.TokenExchange)
+		}
+
+		credential, err = azidentity.NewClientAssertionCredential(
+			tenantId, clientId,
+			func(context.Context) (string, error) {
+				return serviceAccountToken, nil
+			},
+			options,
+		)
+
 	}
 	if err != nil {
 		return azcore.AccessToken{}, fmt.Errorf("failed to build credential: %w", err)

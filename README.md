@@ -166,6 +166,57 @@ spec:
   serviceAccountName: <sa-name-to-project-into>
 ```
 
+## AKS identity bindings
+
+For AKS identity bindings, create an identity binding between the AKS cluster and the
+user-assigned managed identity, and grant the service account named in
+`auth.workloadIdentity.serviceAccountRef` the `use-managed-identity` RBAC permission
+for that identity's client ID. The service account must be in the same namespace as
+the `AcrPullBinding`. Supply the identity's client and tenant IDs either through
+annotations on that service account or through the binding's `clientID` and `tenantID`
+fields.
+
+Install the controller with `identityBindingProxy.enabled=true` in the Helm chart.
+This labels and annotates the controller pod for the AKS workload identity webhook.
+The webhook provides `AZURE_KUBERNETES_TOKEN_PROXY`, proxy TLS settings, and the CA
+certificate mount to the controller pod. Do not hardcode the proxy URL or CA path.
+The controller requests a token for the referenced service account with audience
+`api://AKSIdentityBinding` and uses the AKS proxy to acquire the ARM token. The
+controller's own service account is used to run the pod; it does not need permission
+to use each binding's managed identity.
+
+The AKS guide enables the proxy through
+`WorkloadIdentityCredentialOptions.EnableAzureProxy`. This controller instead
+uses the Azure SDK's `ClientAssertionCredential`: it requests a token for each
+referenced service account through the Kubernetes TokenRequest API and keeps that
+token in memory. `WorkloadIdentityCredential` requires a token file, and the SDK's
+proxy transport is not public. The controller therefore supplies a small transport
+adapter that reads the same AKS proxy environment variables and routes the SDK's
+token requests to that proxy. Review the adapter against the SDK's proxy behavior
+when upgrading `azidentity`.
+
+```yaml
+apiVersion: acrpull.microsoft.com/v1beta2
+kind: AcrPullBinding
+metadata:
+  name: pull-binding
+  namespace: application
+spec:
+  acr:
+    environment: PublicCloud
+    scope: repository:<repository-name>:pull
+    server: <acr-host>.azurecr.io
+  auth:
+    workloadIdentity:
+      serviceAccountRef: <authorized-sa-name>
+      tokenExchange: IdentityBinding
+  serviceAccountName: <sa-name-to-project-pull-secret-into>
+```
+
+See the [AKS identity binding setup guide](https://learn.microsoft.com/en-us/azure/aks/identity-bindings)
+for the Azure binding and Kubernetes RBAC resources. The identity binding proxy
+must be available on the AKS cluster before the controller pod starts.
+
 ## Managed Service Identities
 
 > NOTE: the following steps are not recommended, but remain here for posterity. Prefer to use federated workload identity.
