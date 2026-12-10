@@ -220,12 +220,11 @@ delimited list.
 
 ## Development
 
-Use Go 1.27.4 or later. Run `make lint` to use the pinned golangci-lint version
+Use Go 1.27.5 or later. Run `make lint` to use the pinned golangci-lint version
 managed by [Bingo](./.bingo/README.md), and `make test` to run the tests.
 
-The [Dockerfile](./Dockerfile) installs Go from the Azure Linux 3 package
-repositories using `tdnf`. `GOTOOLCHAIN=local` keeps application builds on the
-installed toolchain.
+The [Dockerfile](./Dockerfile) uses the Microsoft Go image for Azure Linux 3.
+`GOTOOLCHAIN=local` keeps application builds on the image's installed toolchain.
 Both container base images are digest-pinned; the runtime uses Azure Linux 3
 distroless base and runs as a non-root user.
 
