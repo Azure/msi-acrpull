@@ -60,7 +60,8 @@ finalizer, the controller limits how long that work may take:
 
 - `--credential-timeout` (Helm `credentialTimeout`, default `30s`) bounds the generation of one pull credential. Each
   HTTP attempt to Azure is also limited to 10 seconds, so a stuck attempt is retried within that budget. A binding whose
-  credential times out records the error in its status and is retried with backoff.
+  credential times out records `credential generation timed out` in its status and is retried with backoff. The
+  effective timeout and underlying error are logged, keeping status stable across retries at different Azure operations.
 - `--reconcile-timeout` (Helm `reconcileTimeout`, default `2m`) bounds a whole reconciliation, including calls to the
   Kubernetes API server, and must be more than 10 seconds longer than `--credential-timeout`. Credential generation
   always stops 10 seconds before this deadline, so that a timeout can be recorded in the binding's status.

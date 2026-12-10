@@ -632,7 +632,12 @@ func TestReconcilersTimeOutHungCredentialGeneration(t *testing.T) {
 					Client:       fakeClient,
 					statusWriter: &recordingStatusWriter{SubResourceWriter: fakeClient.Status()},
 				}
-				coreOpts := CoreOpts{Client: client, Scheme: s, Logger: logr.Discard(), CredentialTimeout: testCase.credentialTimeout}
+				var logs []string
+				logger := funcr.New(func(prefix, args string) {
+					logs = append(logs, prefix+args)
+				}, funcr.Options{})
+				coreOpts := CoreOpts{Client: client, Scheme: s, Logger: logger, CredentialTimeout: testCase.credentialTimeout}
+				timeoutDuringExchange := false
 
 				var reconciler reconcile.Reconciler
 				if apiVersion == "v1beta1" {
@@ -640,49 +645,69 @@ func TestReconcilersTimeOutHungCredentialGeneration(t *testing.T) {
 					auth.EXPECT().AcquireACRAccessToken(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 						DoAndReturn(func(ctx context.Context, _, _, _, _ string) (azcore.AccessToken, error) {
 							return hang(ctx)
-						})
+						}).Times(2)
 					reconciler = NewV1beta1Reconciler(&V1beta1ReconcilerOpts{CoreOpts: coreOpts, Auth: auth})
 				} else {
 					reconciler = NewV1beta2Reconciler(&V1beta2ReconcilerOpts{
 						CoreOpts: coreOpts,
 						fetchArmToken: func(ctx context.Context, _ msiacrpullv1beta2.AcrPullBindingSpec, _, _, _ string) (azcore.AccessToken, error) {
+							if timeoutDuringExchange {
+								return azcore.AccessToken{Token: "arm-token"}, nil
+							}
+							return hang(ctx)
+						},
+						exchangeArmTokenForAcrToken: func(ctx context.Context, _ azcore.AccessToken, _ msiacrpullv1beta2.AcrConfiguration) (azcore.AccessToken, error) {
 							return hang(ctx)
 						},
 					})
 				}
 
-				// mirrors the deadline controller-runtime sets for each reconciliation
-				ctx, cancel := context.WithTimeout(t.Context(), testCase.reconcileTimeout)
-				defer cancel()
-				_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: crclient.ObjectKeyFromObject(binding)})
-				// the status must not depend on which limit stopped the call, or it would change between retries
-				expected := "credential generation timed out: failed to retrieve ARM token: context deadline exceeded"
-				if apiVersion == "v1beta1" {
-					expected = "credential generation timed out: failed to retrieve ACR access token: context deadline exceeded"
-				}
-				if err == nil || !strings.HasSuffix(err.Error(), expected) {
-					t.Fatalf("expected reconcile error ending with %q, got %v", expected, err)
-				}
-				if ctx.Err() != nil {
-					t.Fatal("credential generation left no time in the reconciliation to record the timeout")
-				}
-				if client.statusWriter.updates != 1 {
-					t.Fatalf("status updates = %d, want 1", client.statusWriter.updates)
-				}
+				for attempt := range 2 {
+					timeoutDuringExchange = attempt == 1
+					logs = nil
+					// mirrors the deadline controller-runtime sets for each reconciliation
+					ctx, cancel := context.WithTimeout(t.Context(), testCase.reconcileTimeout)
+					result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: crclient.ObjectKeyFromObject(binding)})
+					ctxErr := ctx.Err()
+					cancel()
+					const expected = "credential generation timed out"
+					const expectedRetry = "retrying after credential generation failure: " + expected
+					if err == nil || err.Error() != expectedRetry {
+						t.Fatalf("attempt %d: expected retry error %q, got %v", attempt+1, expectedRetry, err)
+					}
+					if !result.IsZero() {
+						t.Fatalf("expected controller-runtime backoff, got %#v", result)
+					}
+					if ctxErr != nil {
+						t.Fatal("credential generation left no time in the reconciliation to record the timeout")
+					}
+					if client.statusWriter.updates != 1 {
+						t.Fatalf("attempt %d: status updates = %d, want 1", attempt+1, client.statusWriter.updates)
+					}
+					operation := "failed to retrieve ARM token"
+					if apiVersion == "v1beta1" {
+						operation = "failed to retrieve ACR access token"
+					} else if timeoutDuringExchange {
+						operation = "failed to retrieve ACR token"
+					}
+					if output := strings.Join(logs, "\n"); !strings.Contains(output, operation+": context deadline exceeded") || !strings.Contains(output, `"timeout"`) {
+						t.Fatalf("attempt %d: expected underlying error and effective timeout in logs, got %s", attempt+1, output)
+					}
 
-				stored := binding.DeepCopyObject().(crclient.Object)
-				if err := fakeClient.Get(ctx, crclient.ObjectKeyFromObject(binding), stored); err != nil {
-					t.Fatal(err)
-				}
-				var status string
-				switch b := stored.(type) {
-				case *msiacrpullv1beta1.AcrPullBinding:
-					status = b.Status.Error
-				case *msiacrpullv1beta2.AcrPullBinding:
-					status = b.Status.Error
-				}
-				if status != expected {
-					t.Fatalf("status error = %q, want %q", status, expected)
+					stored := binding.DeepCopyObject().(crclient.Object)
+					if err := fakeClient.Get(t.Context(), crclient.ObjectKeyFromObject(binding), stored); err != nil {
+						t.Fatal(err)
+					}
+					var status string
+					switch b := stored.(type) {
+					case *msiacrpullv1beta1.AcrPullBinding:
+						status = b.Status.Error
+					case *msiacrpullv1beta2.AcrPullBinding:
+						status = b.Status.Error
+					}
+					if status != expected {
+						t.Fatalf("attempt %d: status error = %q, want %q", attempt+1, status, expected)
+					}
 				}
 			})
 		}
