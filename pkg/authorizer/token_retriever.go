@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sync"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
@@ -34,7 +35,28 @@ func AcquireARMToken(ctx context.Context, id azidentity.ManagedIDKind) (azcore.A
 	return cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{customARMResource}})
 }
 
-func ARMTokenForBinding(ctx context.Context, spec msiacrpullv1beta2.AcrPullBindingSpec, tenantId, clientId, serviceAccountToken string) (azcore.AccessToken, error) {
+// BindingARMTokenFetcher shares the identity binding proxy connection pool across
+// token requests. Credentials remain local to each request because their assertion
+// callbacks hold the service account token for a particular binding.
+type BindingARMTokenFetcher struct {
+	mu             sync.Mutex
+	proxyTransport *identityBindingProxyTransport
+}
+
+func (f *BindingARMTokenFetcher) identityBindingProxyTransport() (*identityBindingProxyTransport, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.proxyTransport == nil {
+		transport, err := newIdentityBindingProxyTransportFromEnv()
+		if err != nil {
+			return nil, err
+		}
+		f.proxyTransport = transport
+	}
+	return f.proxyTransport, nil
+}
+
+func (f *BindingARMTokenFetcher) GetToken(ctx context.Context, spec msiacrpullv1beta2.AcrPullBindingSpec, tenantId, clientId, serviceAccountToken string) (azcore.AccessToken, error) {
 	env := environment(spec.ACR.Environment, spec.ACR.CloudConfig)
 
 	var credential azcore.TokenCredential
@@ -56,15 +78,42 @@ func ARMTokenForBinding(ctx context.Context, spec msiacrpullv1beta2.AcrPullBindi
 		// from a file in a Pod, where the Kubernetes API server is rotating it, etc. Unfortunately that is not
 		// our use-case here, and we certainly don't want to centralize every service account token we ever mint
 		// in the filesystem of this controller, so we can use the lower-level client assertion credential instead.
-		credential, err = azidentity.NewClientAssertionCredential(tenantId, clientId, func(ctx context.Context) (string, error) {
-			return serviceAccountToken, nil
-		}, &azidentity.ClientAssertionCredentialOptions{
+		// WorkloadIdentityCredential's EnableAzureProxy option also requires a token file.
+		// For IdentityBinding, the transport below routes ClientAssertionCredential's
+		// SDK token requests through the AKS proxy while keeping minted tokens in memory.
+		options := &azidentity.ClientAssertionCredentialOptions{
 			Cloud: cloud.Configuration{
 				ActiveDirectoryAuthorityHost: env.ActiveDirectoryAuthorityHost,
 			},
 			Retry:                    policy.RetryOptions{TryTimeout: tryTimeout},
 			DisableInstanceDiscovery: true,
-		})
+		}
+
+		switch spec.Auth.WorkloadIdentity.TokenExchange {
+		case "", msiacrpullv1beta2.TokenExchangeFederatedIdentityCredential:
+			// Existing direct exchange.
+		case msiacrpullv1beta2.TokenExchangeIdentityBinding:
+			// azidentity's proxy transport is internal to WorkloadIdentityCredential.
+			transport, err := f.identityBindingProxyTransport()
+			if err != nil {
+				return azcore.AccessToken{}, fmt.Errorf(
+					"configure AKS identity binding proxy: %w", err)
+			}
+			options.ClientOptions.Transport = transport
+		default:
+			return azcore.AccessToken{}, fmt.Errorf(
+				"unsupported token exchange mode %q",
+				spec.Auth.WorkloadIdentity.TokenExchange)
+		}
+
+		credential, err = azidentity.NewClientAssertionCredential(
+			tenantId, clientId,
+			func(context.Context) (string, error) {
+				return serviceAccountToken, nil
+			},
+			options,
+		)
+
 	}
 	if err != nil {
 		return azcore.AccessToken{}, fmt.Errorf("failed to build credential: %w", err)

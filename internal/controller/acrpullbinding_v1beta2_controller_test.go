@@ -1636,7 +1636,7 @@ func TestV1beta2CreatePullCredentialRejectsEmptyWorkloadIdentityAnnotations(t *t
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			controller := NewV1beta2Reconciler(&V1beta2ReconcilerOpts{
-				mintToken: func(context.Context, string, string) (*authenticationv1.TokenRequest, error) {
+				mintToken: func(context.Context, string, string, string) (*authenticationv1.TokenRequest, error) {
 					t.Fatal("mintToken called for invalid workload identity annotations")
 					return nil, nil
 				},
@@ -1658,7 +1658,7 @@ func TestV1beta2CreatePullCredentialRejectsEmptyWorkloadIdentityAnnotations(t *t
 
 func noopTokenStub() func(*testing.T, *msiacrpullv1beta2.AcrPullBinding, *corev1.ServiceAccount) (ServiceAccountTokenMinter, armTokenFetcher, armAcrTokenExchanger) {
 	return func(t *testing.T, binding *msiacrpullv1beta2.AcrPullBinding, serviceAccount *corev1.ServiceAccount) (ServiceAccountTokenMinter, armTokenFetcher, armAcrTokenExchanger) {
-		return func(ctx context.Context, serviceAccountNamespace, serviceAccountName string) (*authenticationv1.TokenRequest, error) {
+		return func(ctx context.Context, serviceAccountNamespace, serviceAccountName, audience string) (*authenticationv1.TokenRequest, error) {
 				return nil, errors.New("unexpected call to SA token request")
 			}, func(ctx context.Context, spec msiacrpullv1beta2.AcrPullBindingSpec, tenantId, clientId, serviceAccountToken string) (azcore.AccessToken, error) {
 				return azcore.AccessToken{}, errors.New("unexpected call to ARM token request")
@@ -1670,7 +1670,7 @@ func noopTokenStub() func(*testing.T, *msiacrpullv1beta2.AcrPullBinding, *corev1
 
 func managedIdentityValidatingTokenStub(output azcore.AccessToken, outputError error) func(*testing.T, *msiacrpullv1beta2.AcrPullBinding, *corev1.ServiceAccount) (ServiceAccountTokenMinter, armTokenFetcher, armAcrTokenExchanger) {
 	return func(t *testing.T, binding *msiacrpullv1beta2.AcrPullBinding, serviceAccount *corev1.ServiceAccount) (ServiceAccountTokenMinter, armTokenFetcher, armAcrTokenExchanger) {
-		return func(ctx context.Context, serviceAccountNamespace, serviceAccountName string) (*authenticationv1.TokenRequest, error) {
+		return func(ctx context.Context, serviceAccountNamespace, serviceAccountName, audience string) (*authenticationv1.TokenRequest, error) {
 				return nil, errors.New("unexpected call to SA token request for managed identity")
 			}, func(ctx context.Context, spec msiacrpullv1beta2.AcrPullBindingSpec, tenantId, clientId, serviceAccountToken string) (azcore.AccessToken, error) {
 				assert.Empty(t, cmp.Diff(spec, binding.Spec), "arm token request binding spec mismatch")
@@ -1688,11 +1688,14 @@ func managedIdentityValidatingTokenStub(output azcore.AccessToken, outputError e
 
 func workloadIdentityValidatingTokenStub(output azcore.AccessToken, outputError error) func(*testing.T, *msiacrpullv1beta2.AcrPullBinding, *corev1.ServiceAccount) (ServiceAccountTokenMinter, armTokenFetcher, armAcrTokenExchanger) {
 	return func(t *testing.T, binding *msiacrpullv1beta2.AcrPullBinding, serviceAccount *corev1.ServiceAccount) (ServiceAccountTokenMinter, armTokenFetcher, armAcrTokenExchanger) {
-		return func(ctx context.Context, serviceAccountNamespace, serviceAccountName string) (*authenticationv1.TokenRequest, error) {
+		return func(ctx context.Context, serviceAccountNamespace, serviceAccountName, audience string) (*authenticationv1.TokenRequest, error) {
 				assert.Equal(t, serviceAccount.Namespace, serviceAccountNamespace, "token request service account namespace doesn't match service account object namespace")
 				assert.Equal(t, serviceAccount.Name, serviceAccountName, "token request service account name doesn't match service account object name")
 				assert.Equal(t, binding.Namespace, serviceAccountNamespace, "token request service account namespace doesn't match binding")
 				assert.Equal(t, binding.Spec.Auth.WorkloadIdentity.ServiceAccountName, serviceAccountName, "token request service account name doesn't match service account configured in binding")
+				if binding.Spec.Auth.WorkloadIdentity.TokenExchange == msiacrpullv1beta2.TokenExchangeIdentityBinding {
+					assert.Equal(t, identityBindingTokenAudience, audience, "identity binding token audience mismatch")
+				}
 				return &authenticationv1.TokenRequest{
 					Status: authenticationv1.TokenRequestStatus{
 						Token: "fake-sa-token",
@@ -1714,7 +1717,7 @@ func workloadIdentityValidatingTokenStub(output azcore.AccessToken, outputError 
 
 func workloadIdentityLiteralValidatingTokenStub(output azcore.AccessToken, outputError error) func(*testing.T, *msiacrpullv1beta2.AcrPullBinding, *corev1.ServiceAccount) (ServiceAccountTokenMinter, armTokenFetcher, armAcrTokenExchanger) {
 	return func(t *testing.T, binding *msiacrpullv1beta2.AcrPullBinding, serviceAccount *corev1.ServiceAccount) (ServiceAccountTokenMinter, armTokenFetcher, armAcrTokenExchanger) {
-		return func(ctx context.Context, serviceAccountNamespace, serviceAccountName string) (*authenticationv1.TokenRequest, error) {
+		return func(ctx context.Context, serviceAccountNamespace, serviceAccountName, audience string) (*authenticationv1.TokenRequest, error) {
 				assert.Equal(t, serviceAccount.Namespace, serviceAccountNamespace, "token request service account namespace doesn't match service account object namespace")
 				assert.Equal(t, serviceAccount.Name, serviceAccountName, "token request service account name doesn't match service account object name")
 				assert.Equal(t, binding.Namespace, serviceAccountNamespace, "token request service account namespace doesn't match binding")
