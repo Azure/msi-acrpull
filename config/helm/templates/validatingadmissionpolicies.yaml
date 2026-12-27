@@ -29,7 +29,9 @@ spec:
     - name: requestHasOnlyOneAudience
       expression: "object.spec.audiences.size() == 1"
     - name: hasCorrectAudience
-      expression: "object.spec.audiences.exists(w, w == params.data.tokenAudience)"
+      # Always allow the identity-binding audience so existing bindings can reach the
+      # controller's runtime proxy check after the pod is redeployed without the proxy.
+      expression: "object.spec.audiences.exists(w, w == params.data.tokenAudience || w == 'api://AKSIdentityBinding')"
   validations:
     - expression: "variables.hasCorrectAudience == true && variables.requestHasOnlyOneAudience == true" # if the expression evaluates to false, the validation check is enforced according to the failurePolicy
       messageExpression: "string(params.data.controllerServiceAccountName)  + ' has failed to ' +  string(request.operation) + ' ' + string(request.name) + ' token in the ' + string(request.namespace) + ' namespace. Check the configuration.'"

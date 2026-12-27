@@ -185,6 +185,16 @@ spec:
                           client and tenant ID must be specified together.
                         example: 72f988bf-86f1-41af-91ab-2d7cd011db47
                         type: string
+                      tokenExchange:
+                        description: |-
+                          TokenExchange selects the Azure token exchange mechanism.
+                          When omitted, the controller uses FederatedIdentityCredential.
+                          IdentityBinding requires an AKS identity binding and authorization
+                          for the referenced service account to use the managed identity.
+                        enum:
+                        - FederatedIdentityCredential
+                        - IdentityBinding
+                        type: string
                     required:
                     - serviceAccountRef
                     type: object

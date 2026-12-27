@@ -95,6 +95,14 @@ const (
 	AzureEnvironmentAirgappedCloud    AzureEnvironmentType = "AirgappedCloud"
 )
 
+// TokenExchangeType selects how a service account token is exchanged for an Azure access token.
+type TokenExchangeType string
+
+const (
+	TokenExchangeFederatedIdentityCredential TokenExchangeType = "FederatedIdentityCredential"
+	TokenExchangeIdentityBinding             TokenExchangeType = "IdentityBinding"
+)
+
 type AirgappedCloudConfiguration struct {
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinLength=1
@@ -169,6 +177,14 @@ type WorkloadIdentityAuth struct {
 	// default identity stored in the service account's annotations. The
 	// client and tenant ID must be specified together.
 	TenantID string `json:"tenantID,omitempty"`
+
+	// TokenExchange selects the Azure token exchange mechanism.
+	// When omitted, the controller uses FederatedIdentityCredential.
+	// IdentityBinding requires an AKS identity binding and authorization
+	// for the referenced service account to use the managed identity.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:Enum=FederatedIdentityCredential;IdentityBinding
+	TokenExchange TokenExchangeType `json:"tokenExchange,omitempty"`
 }
 
 // AcrPullBindingStatus defines the observed state of AcrPullBinding
