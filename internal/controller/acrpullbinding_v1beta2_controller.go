@@ -53,6 +53,7 @@ type V1beta2ReconcilerOpts struct {
 	ServiceAccountTokenAudience    string
 	PullBindingLabelSelectorString string
 	AllowedACRServerSuffixes       []string
+	AllowedEntraAuthorityHosts     []string
 
 	// exposed here to allow unit tests to over-write them
 	mintToken                   ServiceAccountTokenMinter
@@ -65,7 +66,9 @@ func NewV1beta2Reconciler(opts *V1beta2ReconcilerOpts) *PullBindingReconciler {
 		opts.now = time.Now
 	}
 	if opts.fetchArmToken == nil {
-		opts.fetchArmToken = authorizer.ARMTokenForBinding
+		opts.fetchArmToken = func(ctx context.Context, spec msiacrpullv1beta2.AcrPullBindingSpec, tenantID, clientID, token string) (azcore.AccessToken, error) {
+			return authorizer.ARMTokenForBinding(ctx, spec, tenantID, clientID, token, opts.AllowedEntraAuthorityHosts...)
+		}
 	}
 	if opts.exchangeArmTokenForAcrToken == nil {
 		opts.exchangeArmTokenForAcrToken = authorizer.ExchangeACRAccessTokenForSpec
@@ -110,7 +113,10 @@ func NewV1beta2Reconciler(opts *V1beta2ReconcilerOpts) *PullBindingReconciler {
 				return inputsHash(binding.Spec)
 			},
 			ValidateBinding: func(binding *msiacrpullv1beta2.AcrPullBinding) error {
-				return validateACRServerSuffix(binding.Spec.ACR.Server, opts.AllowedACRServerSuffixes)
+				if err := validateACRServerSuffix(binding.Spec.ACR.Server, opts.AllowedACRServerSuffixes); err != nil {
+					return err
+				}
+				return authorizer.ValidateCloudConfig(binding.Spec, opts.AllowedEntraAuthorityHosts)
 			},
 			CreatePullCredential: func(ctx context.Context, binding *msiacrpullv1beta2.AcrPullBinding, serviceAccount *corev1.ServiceAccount) (string, time.Time, error) {
 				var tenantId, clientId, token string
@@ -262,6 +268,9 @@ func inputsHash(spec msiacrpullv1beta2.AcrPullBindingSpec) string {
 		inputs = append(inputs, []byte("workloadIdentity"+spec.Auth.WorkloadIdentity.ServiceAccountName)...)
 	}
 	inputs = append(inputs, []byte(string(spec.ACR.Environment)+spec.ACR.Server+spec.ACR.Scope)...)
+	if config := spec.ACR.CloudConfig; config != nil {
+		inputs = append(inputs, []byte(fmt.Sprintf("cloudConfig%q%q", config.EntraAuthorityHost, config.ResourceManagerAudience))...)
+	}
 	return base36sha224(inputs)
 }
 

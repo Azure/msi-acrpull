@@ -60,6 +60,7 @@ func main() {
 	var kubeAPIQPS float64
 	var kubeAPIBurst int
 	var allowedACRServerSuffixesFlag commaSeparatedStringSlice
+	var allowedEntraAuthorityHostsFlag commaSeparatedStringSlice
 	var credentialTimeout time.Duration
 	var reconcileTimeout time.Duration
 	var maxConcurrentReconciles int
@@ -74,6 +75,7 @@ func main() {
 	flag.Float64Var(&kubeAPIQPS, "kube-api-qps", 20.0, "QPS to use while talking with the Kubernetes API server.")
 	flag.IntVar(&kubeAPIBurst, "kube-api-burst", 30, "Burst to use while talking with the Kubernetes API server.")
 	flag.Var(&allowedACRServerSuffixesFlag, "allowed-acr-server-suffixes", "Comma-separated list of ACR server domain suffixes the controller may exchange tokens with. May be specified multiple times. If empty, no ACR server suffix validation is performed.")
+	flag.Var(&allowedEntraAuthorityHostsFlag, "allowed-entra-authority-hosts", "Comma-separated list of exact HTTPS Entra authority URLs trusted for air-gapped workload identity. May be specified multiple times. If empty, none are trusted.")
 	flag.DurationVar(&credentialTimeout, "credential-timeout", 30*time.Second, "The maximum time to spend generating one pull credential, including calls to IMDS, Entra ID and ACR. Set to 0 to disable the limit.")
 	flag.DurationVar(&reconcileTimeout, "reconcile-timeout", 2*time.Minute, fmt.Sprintf("The maximum time for one reconciliation. Must be more than %s longer than --credential-timeout. Set to 0 to disable the limit.", controller.StatusUpdateReserve))
 	flag.IntVar(&maxConcurrentReconciles, "max-concurrent-reconciles", 5, "The maximum number of concurrent reconciliations for each AcrPullBinding controller.")
@@ -203,6 +205,7 @@ func main() {
 		ServiceAccountClient:           kubeClient.CoreV1(),
 		PullBindingLabelSelectorString: apbLabelSelectorString,
 		AllowedACRServerSuffixes:       allowedACRServerSuffixes,
+		AllowedEntraAuthorityHosts:     []string(allowedEntraAuthorityHostsFlag),
 	})
 	if err := v1beta2Reconciler.SetupWithManager(ctx, mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "AcrPullBindingV1beta2")

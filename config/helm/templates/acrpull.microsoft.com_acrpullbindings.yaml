@@ -132,7 +132,7 @@ spec:
                 x-kubernetes-validations:
                 - message: a custom cloud configuration must be present for air-gapped
                     cloud environments
-                  rule: 'self.environment == ''ArigappedCloud'' ? has(self.cloudConfig)
+                  rule: 'self.environment == ''AirgappedCloud'' ? has(self.cloudConfig)
                     : !has(self.cloudConfig)'
               auth:
                 description: Auth determines how we will authenticate to the Azure
