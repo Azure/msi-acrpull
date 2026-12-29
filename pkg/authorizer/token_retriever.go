@@ -3,7 +3,10 @@ package authorizer
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
+	"slices"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
@@ -34,11 +37,16 @@ func AcquireARMToken(ctx context.Context, id azidentity.ManagedIDKind) (azcore.A
 	return cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{customARMResource}})
 }
 
-func ARMTokenForBinding(ctx context.Context, spec msiacrpullv1beta2.AcrPullBindingSpec, tenantId, clientId, serviceAccountToken string) (azcore.AccessToken, error) {
-	env := environment(spec.ACR.Environment, spec.ACR.CloudConfig)
+func ARMTokenForBinding(ctx context.Context, spec msiacrpullv1beta2.AcrPullBindingSpec, tenantId, clientId, serviceAccountToken string, allowedEntraAuthorityHosts ...string) (azcore.AccessToken, error) {
+	if err := ValidateCloudConfig(spec, allowedEntraAuthorityHosts); err != nil {
+		return azcore.AccessToken{}, err
+	}
+	env, err := environment(spec.ACR.Environment, spec.ACR.CloudConfig)
+	if err != nil {
+		return azcore.AccessToken{}, err
+	}
 
 	var credential azcore.TokenCredential
-	var err error
 	switch {
 	case spec.Auth.ManagedIdentity != nil:
 		var id azidentity.ManagedIDKind
@@ -59,10 +67,13 @@ func ARMTokenForBinding(ctx context.Context, spec msiacrpullv1beta2.AcrPullBindi
 		credential, err = azidentity.NewClientAssertionCredential(tenantId, clientId, func(ctx context.Context) (string, error) {
 			return serviceAccountToken, nil
 		}, &azidentity.ClientAssertionCredentialOptions{
-			Cloud: cloud.Configuration{
-				ActiveDirectoryAuthorityHost: env.ActiveDirectoryAuthorityHost,
+			ClientOptions: azcore.ClientOptions{
+				Transport: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+					return http.ErrUseLastResponse
+				}},
+				Cloud: cloud.Configuration{ActiveDirectoryAuthorityHost: env.ActiveDirectoryAuthorityHost},
+				Retry: policy.RetryOptions{TryTimeout: tryTimeout},
 			},
-			Retry:                    policy.RetryOptions{TryTimeout: tryTimeout},
 			DisableInstanceDiscovery: true,
 		})
 	}
@@ -76,15 +87,37 @@ func ARMTokenForBinding(ctx context.Context, spec msiacrpullv1beta2.AcrPullBindi
 	return credential.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{env.Services[cloud.ResourceManager].Audience + "/.default"}})
 }
 
-func environment(input msiacrpullv1beta2.AzureEnvironmentType, config *msiacrpullv1beta2.AirgappedCloudConfiguration) cloud.Configuration {
+// ValidateCloudConfig rejects untrusted authority hosts before any workload token is minted or exchanged.
+func ValidateCloudConfig(spec msiacrpullv1beta2.AcrPullBindingSpec, allowedEntraAuthorityHosts []string) error {
+	if spec.ACR.Environment != msiacrpullv1beta2.AzureEnvironmentAirgappedCloud {
+		return nil
+	}
+	if spec.ACR.CloudConfig == nil {
+		return fmt.Errorf("air-gapped cloud requires cloudConfig")
+	}
+	if spec.Auth.WorkloadIdentity == nil {
+		return nil
+	}
+	host := spec.ACR.CloudConfig.EntraAuthorityHost
+	u, err := url.Parse(host)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || !slices.Contains(allowedEntraAuthorityHosts, host) {
+		return fmt.Errorf("air-gapped Entra authority host %q is invalid or not allowed", host)
+	}
+	return nil
+}
+
+func environment(input msiacrpullv1beta2.AzureEnvironmentType, config *msiacrpullv1beta2.AirgappedCloudConfiguration) (cloud.Configuration, error) {
 	switch input {
 	case msiacrpullv1beta2.AzureEnvironmentPublicCloud:
-		return cloud.AzurePublic
+		return cloud.AzurePublic, nil
 	case msiacrpullv1beta2.AzureEnvironmentUSGovernmentCloud:
-		return cloud.AzureGovernment
+		return cloud.AzureGovernment, nil
 	case msiacrpullv1beta2.AzureEnvironmentChinaCloud:
-		return cloud.AzureChina
+		return cloud.AzureChina, nil
 	case msiacrpullv1beta2.AzureEnvironmentAirgappedCloud:
+		if config == nil {
+			return cloud.Configuration{}, fmt.Errorf("air-gapped cloud requires cloudConfig")
+		}
 		return cloud.Configuration{
 			ActiveDirectoryAuthorityHost: config.EntraAuthorityHost,
 			Services: map[cloud.ServiceName]cloud.ServiceConfiguration{
@@ -92,8 +125,8 @@ func environment(input msiacrpullv1beta2.AzureEnvironmentType, config *msiacrpul
 					Audience: config.ResourceManagerAudience,
 				},
 			},
-		}
+		}, nil
 	default:
-		panic(fmt.Errorf("unsupported msiacrpullv1beta2.AzureEnvironmentType: %s", input))
+		return cloud.Configuration{}, fmt.Errorf("unsupported msiacrpullv1beta2.AzureEnvironmentType: %s", input)
 	}
 }

@@ -46,7 +46,7 @@ type AcrPullBindingSpec struct {
 	ServiceAccountName string `json:"serviceAccountName,omitempty"`
 }
 
-// +kubebuilder:validation:XValidation:rule="self.environment == 'ArigappedCloud' ? has(self.cloudConfig) : !has(self.cloudConfig)", message="a custom cloud configuration must be present for air-gapped cloud environments"
+// +kubebuilder:validation:XValidation:rule="self.environment == 'AirgappedCloud' ? has(self.cloudConfig) : !has(self.cloudConfig)", message="a custom cloud configuration must be present for air-gapped cloud environments"
 
 // AcrConfiguration identifies the Azure Container Registry we wish to bind to and how we will bind to it.
 type AcrConfiguration struct {

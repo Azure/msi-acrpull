@@ -41,6 +41,9 @@ spec:
             {{- with .Values.allowedACRServerSuffixes }}
             - "--allowed-acr-server-suffixes={{ join "," . }}"
             {{- end }}
+            {{- with .Values.allowedEntraAuthorityHosts }}
+            - "--allowed-entra-authority-hosts={{ join "," . }}"
+            {{- end }}
           image: "{{ .Values.image }}"
           name: acrpull-controller
           ports:

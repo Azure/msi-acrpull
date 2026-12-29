@@ -21,6 +21,29 @@ import (
 	"k8s.io/utils/ptr"
 )
 
+func TestAirgappedCloudRejectedBeforeMint(t *testing.T) {
+	for _, config := range []*msiacrpullv1beta2.AirgappedCloudConfiguration{nil, {EntraAuthorityHost: "https://untrusted.example.com"}} {
+		minted := false
+		r := NewV1beta2Reconciler(&V1beta2ReconcilerOpts{
+			mintToken: func(context.Context, string, string) (*authenticationv1.TokenRequest, error) {
+				minted = true
+				return nil, errors.New("unexpected mint")
+			},
+		})
+		binding := &msiacrpullv1beta2.AcrPullBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "test", Finalizers: []string{"msi-acrpull.microsoft.com"}},
+			Spec: msiacrpullv1beta2.AcrPullBindingSpec{
+				ACR:  msiacrpullv1beta2.AcrConfiguration{Environment: msiacrpullv1beta2.AzureEnvironmentAirgappedCloud, CloudConfig: config},
+				Auth: msiacrpullv1beta2.AuthenticationMethod{WorkloadIdentity: &msiacrpullv1beta2.WorkloadIdentityAuth{}},
+			},
+		}
+		got := r.reconcile(t.Context(), testr.New(t), binding, &corev1.ServiceAccount{}, nil, nil)
+		if minted || got.updatePullBindingStatus == nil || got.updatePullBindingStatus.Status.Error == "" {
+			t.Fatalf("expected validation error before minting, minted=%v action=%+v", minted, got)
+		}
+	}
+}
+
 func Test_ACRPullBindingController_v1beta2_reconcile(t *testing.T) {
 	if err := msiacrpullv1beta2.AddToScheme(scheme.Scheme); err != nil {
 		t.Fatalf("failed to set up scheme: %v", err)

@@ -52,6 +52,10 @@ suffixes. Each suffix matches the exact domain or any subdomain. The Helm chart 
 public Azure Container Registry deployments. Operators deploying to sovereign clouds should configure
 `allowedACRServerSuffixes` with the appropriate registry suffixes for their environment.
 
+Air-gapped workload identity requires operators to explicitly trust each exact HTTPS Entra authority URL using
+`--allowed-entra-authority-hosts` or the Helm `allowedEntraAuthorityHosts` list. No custom authorities are trusted by
+default. Only configure endpoints under operator control: workload service account tokens are sent to these endpoints.
+
 ### Timeouts and concurrency
 
 Generating a pull credential normally takes milliseconds, but a call to IMDS, Entra ID or ACR can hang, for example on a
