@@ -268,6 +268,9 @@ func inputsHash(spec msiacrpullv1beta2.AcrPullBindingSpec) string {
 		inputs = append(inputs, []byte("workloadIdentity"+spec.Auth.WorkloadIdentity.ServiceAccountName)...)
 	}
 	inputs = append(inputs, []byte(string(spec.ACR.Environment)+spec.ACR.Server+spec.ACR.Scope)...)
+	if config := spec.ACR.CloudConfig; config != nil {
+		inputs = append(inputs, []byte(fmt.Sprintf("cloudConfig%q%q", config.EntraAuthorityHost, config.ResourceManagerAudience))...)
+	}
 	return base36sha224(inputs)
 }
 
